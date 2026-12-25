@@ -1,0 +1,47 @@
+name: sprint6-new-net
+
+x-app: &app
+  build: .
+  image: sprint6-kafkaapp:local
+  environment: &app-env
+    Kafka__CertificatesPath: /certs
+    Kafka__BootstrapServers: "kafka-0:9092,kafka-1:9092,kafka-2:9092"
+
+services:
+  device:
+    <<: *app
+    environment:
+      <<: *app-env
+      DOTNET_ENVIRONMENT: device
+    volumes:
+      - ../certs/producer:/certs/producer:ro
+      - ../certs/ca.cer:/certs/ca.cer:ro
+      - ./KafkaApp/appsettings.json:/app/appsettings.json:ro
+      - ./KafkaApp/appsettings.device.json:/app/appsettings.device.json:ro
+
+  all:
+    <<: *app
+    environment:
+      <<: *app-env
+      DOTNET_ENVIRONMENT: all
+    volumes:
+      - ../certs/raw:/certs/raw:ro
+      - ../certs/ca.cer:/certs/ca.cer:ro
+      - ./KafkaApp/appsettings.json:/app/appsettings.json:ro
+      - ./KafkaApp/appsettings.all.json:/app/appsettings.all.json:ro
+
+  alarm:
+    <<: *app
+    environment:
+      <<: *app-env
+      DOTNET_ENVIRONMENT: alarm
+    volumes:
+      - ../certs/alerts:/certs/alerts:ro
+      - ../certs/ca.cer:/certs/ca.cer:ro
+      - ./KafkaApp/appsettings.json:/app/appsettings.json:ro
+      - ./KafkaApp/appsettings.alarm.json:/app/appsettings.alarm.json:ro
+
+networks:
+  default:
+    external: true
+    name: sprint6-new_default

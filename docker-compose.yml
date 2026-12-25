@@ -1,0 +1,157 @@
+name: sprint6-new
+
+x-broker: &broker
+  image: apache/kafka:4.3.1
+  restart: unless-stopped
+  environment: &config
+    CLUSTER_ID: twJnZDf7RGqz6WHt2viZSw
+    # The image derives listeners from advertised endpoints unless explicitly set.
+    KAFKA_LISTENERS: SSL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+    # The image uses this flag to load the TrustStore and its password.
+    KAFKA_SSL_CLIENT_AUTH: required
+    KAFKA_SSL_KEYSTORE_FILENAME: keystore.pfx
+    KAFKA_SSL_TRUSTSTORE_FILENAME: truststore.pfx
+    KAFKA_SSL_KEY_CREDENTIALS: password
+    KAFKA_SSL_KEYSTORE_CREDENTIALS: password
+    KAFKA_SSL_TRUSTSTORE_CREDENTIALS: password
+    KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+
+services:
+  kafka-0:
+    <<: *broker
+    hostname: kafka-0
+    ports: ["127.0.0.1:19094:9094"]
+    environment:
+      <<: *config
+      KAFKA_NODE_ID: 0
+      KAFKA_ADVERTISED_LISTENERS: SSL://kafka-0:9092,EXTERNAL://127.0.0.1:19094
+    volumes:
+      - kafka-0-data:/var/lib/kafka/data
+      - ./server.properties:/mnt/shared/config/server.properties:ro
+      - ./certs/kafka-0:/etc/kafka/secrets:ro
+
+  kafka-1:
+    <<: *broker
+    hostname: kafka-1
+    ports: ["127.0.0.1:19095:9094"]
+    environment:
+      <<: *config
+      KAFKA_NODE_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: SSL://kafka-1:9092,EXTERNAL://127.0.0.1:19095
+    volumes:
+      - kafka-1-data:/var/lib/kafka/data
+      - ./server.properties:/mnt/shared/config/server.properties:ro
+      - ./certs/kafka-1:/etc/kafka/secrets:ro
+
+  kafka-2:
+    <<: *broker
+    hostname: kafka-2
+    ports: ["127.0.0.1:19096:9094"]
+    environment:
+      <<: *config
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: SSL://kafka-2:9092,EXTERNAL://127.0.0.1:19096
+    volumes:
+      - kafka-2-data:/var/lib/kafka/data
+      - ./server.properties:/mnt/shared/config/server.properties:ro
+      - ./certs/kafka-2:/etc/kafka/secrets:ro
+
+  admin:
+    image: apache/kafka:4.3.1
+    profiles: [tools]
+    volumes:
+      - ./certs/admin:/etc/kafka/secrets:ro
+
+  nifi:
+    image: apache/nifi:2.13.0@sha256:bc4f695c6ae29c51b68062a16463fb4f6c93ccac8609e774d5097af0be034672
+    restart: unless-stopped
+    ports: ["127.0.0.1:18443:8443"]
+    environment:
+      NIFI_WEB_PROXY_HOST: "127.0.0.1:18443,localhost:18443"
+      NIFI_JVM_HEAP_INIT: "512m"
+      NIFI_JVM_HEAP_MAX: "1g"
+    volumes:
+      - ./certs/nifi:/etc/nifi/secrets:ro
+      - nifi-conf:/opt/nifi/nifi-current/conf
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        python3 - <<'PY'
+        from pathlib import Path
+        import os
+
+        props_path = Path(os.environ['NIFI_HOME']) / 'conf/nifi.properties'
+        normal = {
+            'nifi.flow.configuration.file': '/opt/nifi/nifi-current/conf/flow.json.gz',
+            'nifi.web.http.port': '8443',
+            'nifi.web.http.host': '0.0.0.0',
+            'nifi.security.user.login.identity.provider': '',
+            'nifi.security.keystore': '',
+            'nifi.security.keystoreType': 'PKCS12',
+            'nifi.security.keystorePasswd': '',
+            'nifi.security.keyPasswd': '',
+            'nifi.security.truststore': '',
+            'nifi.security.truststoreType': 'PKCS12',
+            'nifi.security.truststorePasswd': '',
+        }
+        # start.sh sed rewrites only exact "key=" lines, so "key = value" survives after start.sh runs
+        preserved = {'nifi.web.https.port': '', 'nifi.web.https.host': '', 'nifi.remote.input.secure': 'false'}
+        out = []
+        seen = set()
+        for line in props_path.read_text(encoding='utf-8').splitlines():
+            key = line.strip().split('=', 1)[0].strip()
+            if key in normal and key not in seen:
+                out.append(f'{key}={normal[key]}')
+                seen.add(key)
+            elif key not in preserved:
+                out.append(line)
+        for key, val in normal.items():
+            if key not in seen:
+                out.append(f'{key}={val}')
+        for key, val in preserved.items():
+            out.append(f'{key} = {val}'.rstrip())
+        props_path.write_text('\n'.join(out) + '\n', encoding='utf-8')
+        PY
+        exec /opt/nifi/scripts/start.sh
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8443/nifi/"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  kafbat:
+    image: kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1
+    restart: unless-stopped
+    user: "0:0"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: sprint6-new
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-0:9092,kafka-1:9092,kafka-2:9092
+      KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL: SSL
+      KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_TYPE: PKCS12
+      KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_LOCATION: /etc/kafka/secrets/keystore.pfx
+      KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE: PKCS12
+      KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_LOCATION: /etc/kafka/secrets/truststore.pfx
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        password="$$(cat /etc/kafka/secrets/password)"
+        export KAFKA_CLUSTERS_0_PROPERTIES_SSL_KEYSTORE_PASSWORD="$$password"
+        export KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_PASSWORD="$$password"
+        exec java --add-opens java.rmi/javax.rmi.ssl=ALL-UNNAMED $$JAVA_OPTS -jar api.jar
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - ./certs/admin:/etc/kafka/secrets:ro
+
+volumes:
+  kafka-0-data:
+  kafka-1-data:
+  kafka-2-data:
+  nifi-conf:
+
+networks:
+  default:
+    name: sprint6-new_default
